@@ -1,0 +1,38 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Captcha — self test</title>
+    <link rel="stylesheet" href="test.css" />
+  </head>
+  <body>
+    <h2>Captcha — self test</h2>
+    <p>
+      Paste a captcha <code>data:image/...;base64,...</code> URL, or pick a saved
+      captcha image file. This runs the same model and preprocessing as the
+      extension, entirely locally.
+    </p>
+
+    <div class="row">
+      <input type="file" id="file" accept="image/*" />
+    </div>
+    <div class="row">
+      <textarea id="dataUrl" rows="3" class="wide"
+        placeholder="data:image/jpeg;base64,..."></textarea>
+    </div>
+    <div class="row">
+      <button id="run">Run</button>
+    </div>
+
+    <div class="row">
+      <img id="preview" alt="captcha preview" hidden />
+      <canvas id="scaled" width="200" height="40" hidden></canvas>
+    </div>
+
+    <h3>Result</h3>
+    <div id="out">idle</div>
+
+    <script src="vendor/ort/ort.wasm.min.js"></script>
+    <script src="test.js"></script>
+  </body>
+</html>

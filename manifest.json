@@ -1,0 +1,52 @@
+{
+  "manifest_version": 3,
+  "name": "CaptchX",
+  "version": "1.0.0",
+  "description": "Reads the login captcha with a local ONNX CRNN and fills the field. No server, no network.",
+  "permissions": ["offscreen", "storage"],
+  "host_permissions": [
+    "https://vtop.vitbhopal.ac.in/*",
+    "https://vtop.vit.ac.in/*",
+    "https://vtop.vitap.ac.in/*",
+    "https://vtopcc.vit.ac.in/*"
+  ],
+  "background": { "service_worker": "background.js" },
+  "action": {
+    "default_title": "CaptchX — show or hide the status pill",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "commands": {
+    "toggle-pill": {
+      "suggested_key": { "default": "Alt+Shift+X" },
+      "description": "Show or hide the status pill"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://vtop.vitbhopal.ac.in/*",
+        "https://vtop.vit.ac.in/*",
+        "https://vtop.vitap.ac.in/*",
+        "https://vtopcc.vit.ac.in/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "cross_origin_embedder_policy": { "value": "require-corp" },
+  "cross_origin_opener_policy": { "value": "same-origin" }
+}
