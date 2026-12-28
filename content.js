@@ -13,23 +13,49 @@
   if (window.__captchaSolverLoaded) return;
   window.__captchaSolverLoaded = true;
 
-  const W = 200;
-  const H = 40;
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const Core = globalThis.CaptchXCore;
+  const Settings = globalThis.CaptchXSettings;
+  const { W, H, CAPTCHA_LEN } = Core;
 
-  // A login captcha is always exactly six upper-case alphanumerics. Anything
-  // else means the model misread or dropped a glyph, so the answer is discarded
-  // and a fresh captcha is requested instead of filling in a wrong answer.
-  const CAPTCHA_LEN = 6;
-  const CAPTCHA_RE = /^[0-9A-Z]{6}$/;
-  const REJECT_PACE_MS = 900; // between retries while the readings are short
-  const REJECT_PACE_MAX_MS = 15000; // backoff cap if a page keeps failing
+  const POLL_MS = 400; // while waiting for a captcha or an answer
+  const SETTLED_MS = 1200; // once the current image has been dealt with
+  const DORMANT_MS = 700; // on a page that is not the login screen (yet)
+  const DORMANT_TICKS = 85; // ~60 s, then stop looking
+  const RECOVER_MS = 1200; // between attempts to get a missing captcha
+  const REPLY_TIMEOUT_MS = 30000;
 
-  let inFlight = false;
-  let lastSolvedSrc = null;
-  let lastSolvedText = null;
+  const FIELD_SELECTOR = 'input[name="captchaStr"], #captchaStr, input[id*="captcha" i]';
+
+  let settings = Settings.normalise(null);
+  let running = false; // switched on for this site
+  let active = false; // on the login screen
+  let gone = false; // the extension was reloaded or removed; this copy is dead
+
+  let inFlight = null; // { src, manual } while the model works on an image
+  let triedSrc = null; // the image last given to the model
+  let lastSolvedSrc = null; // the image that needs no further reading
+  let lastSolvedText = null; // its text, if the reading was good
   let cooldownUntil = 0;
   let rejects = 0;
+  let failures = 0;
+
+  let lastFilled = null; // what we last wrote into the field
+  let filledSrc = null; // the image that text belongs to
+  let typedSrc = null; // the image showing when the user last typed
+  let hiddenByUs = null; // what we last wrote into the hidden field
+
+  const now = () => Date.now();
+  const suggesting = () => settings.fillMode === "suggest";
+
+  // After the extension is reloaded, old content scripts keep running but every
+  // chrome.* call throws. The runtime id disappears at that moment.
+  function extensionAlive() {
+    try {
+      return !!chrome.runtime.id;
+    } catch (_) {
+      return false;
+    }
+  }
 
   // ---- DOM helpers -------------------------------------------------------
 
@@ -55,10 +81,7 @@
   }
 
   function findFields() {
-    const text =
-      document.querySelector(
-        'input[name="captchaStr"], #captchaStr, input[id*="captcha" i]'
-      ) || null;
+    const text = document.querySelector(FIELD_SELECTOR) || null;
     const hidden = document.querySelector('input[name="gResponse"]') || null;
     return { text, hidden };
   }
@@ -78,20 +101,24 @@
     );
   }
 
-  function toGrayscale(img) {
-    const canvas = document.createElement("canvas");
-    canvas.width = W;
-    canvas.height = H;
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(img, 0, 0, W, H);
-    const data = ctx.getImageData(0, 0, W, H).data;
-    const out = new Array(W * H);
-    for (let i = 0, p = 0; p < out.length; i += 4, p++) {
-      out[p] = (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) | 0;
+  function isLoginScreen() {
+    return isLoginForm() || !!document.querySelector("#captchaBlock");
+  }
+
+  let raster = null; // one canvas, reused for every captcha
+
+  function rasterise(img) {
+    if (!raster) {
+      const canvas = document.createElement("canvas");
+      canvas.width = W;
+      canvas.height = H;
+      raster = canvas.getContext("2d", { willReadFrequently: true });
+      raster.imageSmoothingEnabled = true;
+      raster.imageSmoothingQuality = "high";
     }
-    return out;
+    raster.clearRect(0, 0, W, H);
+    raster.drawImage(img, 0, 0, W, H);
+    return Core.packPixels(Core.toLuminance(raster.getImageData(0, 0, W, H).data));
   }
 
   function setNativeValue(el, value) {
@@ -108,57 +135,46 @@
   // ---- Status pill -------------------------------------------------------
 
   // The pill is hidden by default: solving needs no UI. The toolbar icon (or
-  // Alt+Shift+X) toggles it, and the choice is remembered across pages.
-  //
-  // chrome.storage.local is the single source of truth. Only the background
-  // writes it; every tab renders whatever is stored. Flipping locally instead
-  // would let two tabs disagree and race each other.
-  const PILL_KEY = "pillVisible";
-  let pillVisible = false;
-
+  // Alt+Shift+X) toggles it, and the choice is remembered across pages. It also
+  // shows itself while a suggestion waits for a confirmation.
   let pill = null;
   let statusEl = null;
+  let useBtn = null;
+  let suggestion = null; // { text, src } waiting for the user
+  let errorShown = false;
 
-  function applyPillVisibility() {
-    if (pill) pill.style.display = pillVisible ? "flex" : "none";
+  function pillButton(label, title, onClick) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = label;
+    btn.title = title;
+    Object.assign(btn.style, {
+      cursor: "pointer",
+      border: "0",
+      borderRadius: "6px",
+      padding: "3px 8px",
+      font: "inherit",
+      color: "#08121a",
+      background: "#6cd6ff",
+      outlineOffset: "2px"
+    });
+    // The site's stylesheet may remove focus outlines; keep ours visible.
+    btn.addEventListener("focus", () => {
+      btn.style.outline = "2px solid #fff";
+    });
+    btn.addEventListener("blur", () => {
+      btn.style.outline = "";
+    });
+    btn.addEventListener("click", onClick);
+    return btn;
   }
-
-  function applyPill(next) {
-    pillVisible = !!next;
-    if (!active) return; // dormant pages show no UI at all
-    ensurePill();
-    applyPillVisibility();
-  }
-
-  function loadPillPref() {
-    try {
-      chrome.storage.local.get({ [PILL_KEY]: false }, (v) => {
-        applyPill(v[PILL_KEY]);
-      });
-    } catch (_) {}
-    // Follow the setting whenever any tab (or the toolbar icon) changes it.
-    try {
-      chrome.storage.onChanged.addListener((changes, area) => {
-        if (area !== "local" || !changes[PILL_KEY]) return;
-        applyPill(changes[PILL_KEY].newValue);
-      });
-    } catch (_) {}
-  }
-
-  // Sent by the background for the active tab, so the toggle is immediate even
-  // before the storage change event arrives.
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    if (msg && msg.type === "CAPTCHX_SET_PILL") {
-      applyPill(msg.visible);
-      sendResponse({ ok: true, visible: pillVisible });
-    }
-    return false;
-  });
 
   function ensurePill() {
     if (pill && document.body.contains(pill)) return;
     pill = document.createElement("div");
     pill.id = "__captcha_solver";
+    pill.setAttribute("role", "region");
+    pill.setAttribute("aria-label", "CaptchX");
     Object.assign(pill.style, {
       position: "fixed",
       right: "12px",
@@ -169,39 +185,56 @@
       alignItems: "center",
       padding: "6px 10px",
       borderRadius: "8px",
-      font: "12px/1.4 system-ui, sans-serif",
+      border: "1px solid #fff",
+      font: "13px/1.4 system-ui, sans-serif",
       color: "#fff",
-      background: "rgba(20,20,24,.85)",
-      boxShadow: "0 2px 8px rgba(0,0,0,.35)",
-      userSelect: "none"
+      background: "#141418",
+      boxShadow: "0 2px 8px rgba(0,0,0,.35)"
     });
 
+    // Screen readers announce changes here without moving the focus.
     statusEl = document.createElement("span");
+    statusEl.setAttribute("role", "status");
+    statusEl.setAttribute("aria-live", "polite");
+    statusEl.setAttribute("aria-atomic", "true");
     statusEl.textContent = "captcha: idle";
 
-    const btn = document.createElement("button");
-    btn.textContent = "Solve";
-    Object.assign(btn.style, {
-      cursor: "pointer",
-      border: "0",
-      borderRadius: "6px",
-      padding: "3px 8px",
-      font: "inherit",
-      color: "#08121a",
-      background: "#6cd6ff"
-    });
-    btn.addEventListener("click", () => ensureAndSolve(true));
+    useBtn = pillButton("Use", "Fill in this reading", useSuggestion);
+    const solveBtn = pillButton("Solve", "Read the captcha again", () => recover(true));
 
     pill.appendChild(statusEl);
-    pill.appendChild(btn);
+    pill.appendChild(useBtn);
+    pill.appendChild(solveBtn);
     document.body.appendChild(pill);
-    applyPillVisibility();
+    renderPill();
   }
 
-  function showStatus(text) {
+  function renderPill() {
+    if (!pill) return;
+    pill.style.display = settings.pillVisible || suggestion ? "flex" : "none";
+    pill.style.background = errorShown ? "#7a1410" : "#141418";
+    useBtn.style.display = suggestion ? "" : "none";
+  }
+
+  function showStatus(text, isError) {
     if (!active) return; // dormant pages show no UI at all
     ensurePill();
-    statusEl.textContent = "captcha: " + text;
+    // Colour alone does not carry the error, so it is also spelled out.
+    const line = (isError ? "captcha error: " : "captcha: ") + text;
+    if (statusEl.textContent !== line) statusEl.textContent = line;
+    setErrorState(!!isError);
+    renderPill();
+  }
+
+  // Mirrored on the toolbar icon, because the pill is normally hidden.
+  function setErrorState(failed) {
+    if (failed === errorShown) return;
+    errorShown = failed;
+    try {
+      chrome.runtime.sendMessage({ type: "CAPTCHX_ERROR_STATE", failed }).catch(() => {});
+    } catch (_) {
+      // extension reloaded: there is no icon to update
+    }
   }
 
   // ---- Recovery when the captcha image is missing -----------------------
@@ -245,197 +278,377 @@
   // block). The budget is per tab (sessionStorage) and only resets when a
   // captcha is actually solved, so a permanently broken page cannot reload
   // forever.
-  function maybeReload() {
-    if (!isLoginForm()) return;
-    const key = "__captcha_reloads";
-    let n = 0;
+  const RELOADS_KEY = "__captcha_reloads";
+  let reloadTimer = null;
+
+  function maybeReload(stillNeeded) {
+    if (reloadTimer || !isLoginForm()) return;
+    let n;
     try {
-      n = parseInt(sessionStorage.getItem(key) || "0", 10) || 0;
-    } catch (_) {}
+      n = parseInt(sessionStorage.getItem(RELOADS_KEY) || "0", 10) || 0;
+      if (n < 3) sessionStorage.setItem(RELOADS_KEY, String(n + 1));
+    } catch (_) {
+      n = 3; // reloads cannot be counted here, so they cannot be bounded
+    }
     if (n >= 3) {
-      showStatus("captcha missing — reload the page");
+      showStatus("captcha missing — reload the page", true);
       return;
     }
-    n += 1;
-    try {
-      sessionStorage.setItem(key, String(n));
-    } catch (_) {}
-    const wait = 600 * Math.pow(2, n - 1); // 0.6 s, 1.2 s, 2.4 s
     showStatus("captcha missing — reloading");
-    setTimeout(() => location.reload(), wait);
+    reloadTimer = setTimeout(() => {
+      reloadTimer = null;
+      // The captcha may have turned up in the meantime, and a reload would then
+      // throw away whatever the user has typed into the form.
+      if (active && extensionAlive() && isLoginForm() && stillNeeded()) location.reload();
+    }, 600 * Math.pow(2, n)); // 0.6 s, 1.2 s, 2.4 s
   }
 
   function clearReloadCount() {
     try {
-      sessionStorage.removeItem("__captcha_reloads");
+      sessionStorage.removeItem(RELOADS_KEY);
     } catch (_) {}
   }
 
   // ---- Solve flow --------------------------------------------------------
 
-  // Returns true if a solve was dispatched for the current image.
-  function solveNow(manual) {
+  // Resolves with the reply; never rejects and never hangs.
+  async function askModel(pixels) {
+    let timer = null;
+    try {
+      const reply = chrome.runtime.sendMessage({ type: "CAPTCHA_SOLVE", pixels });
+      const timeout = new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ ok: false, error: "no answer" }), REPLY_TIMEOUT_MS);
+      });
+      return (await Promise.race([reply, timeout])) || { ok: false, error: "no answer" };
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e) };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Reads the current image, if there is one and no other reading is running.
+  async function solveNow(manual) {
+    if (inFlight) return;
     const img = findCaptchaImg();
     if (!isCaptchaImg(img)) {
       if (manual) showStatus("captcha not loaded yet");
-      return false;
+      return;
     }
-    const { text, hidden } = findFields();
-    if (!text) {
-      if (manual) showStatus("captcha field not found");
-      return false;
-    }
-    if (inFlight) return false;
-
-    let pixels;
-    try {
-      pixels = toGrayscale(img);
-    } catch (e) {
-      showStatus("rasterise failed");
-      return false;
+    const src = img.src;
+    if (!findFields().text) {
+      showStatus("captcha field not found", true);
+      return;
     }
 
-    const srcAtSolve = img.src;
-    inFlight = true;
+    const job = { src, manual };
+    inFlight = job;
+    triedSrc = src;
+    suggestion = null;
     showStatus("reading…");
 
-    chrome.runtime.sendMessage({ type: "CAPTCHA_SOLVE", pixels }, (res) => {
-      inFlight = false;
-      // The login screen may have gone away while the model was running (a
-      // submit landed, or the page navigated). Never touch a page we are no
-      // longer active on.
-      if (!active) return;
-      if (chrome.runtime.lastError) {
-        showStatus("error: " + chrome.runtime.lastError.message);
-        cooldownUntil = Date.now() + 4000;
-        return;
-      }
-      if (!res || !res.ok) {
-        showStatus("failed: " + ((res && res.error) || "unknown"));
-        cooldownUntil = Date.now() + 5000;
-        return;
-      }
+    let res;
+    try {
+      res = await askModel(rasterise(img));
+    } catch (e) {
+      res = { ok: false, error: "could not read the image" };
+    }
 
-      // Only a full six-character reading is an answer. A short or malformed
-      // reading means a glyph was dropped, so the field stays empty and the
-      // captcha is replaced until something readable comes back.
-      if (!CAPTCHA_RE.test(res.text)) {
-        lastSolvedSrc = null; // do not treat this image as solved
-        lastSolvedText = null;
-        rejects += 1;
-        // Retry forever, but slow down if a page keeps producing short
-        // readings, so a broken captcha cannot spin the refresh control.
-        const over = Math.min(rejects - 1, 5);
-        const pace = Math.min(REJECT_PACE_MS * Math.pow(1.8, over), REJECT_PACE_MAX_MS);
-        cooldownUntil = Date.now() + pace;
-        showStatus(`"${res.text}" is not ${CAPTCHA_LEN} chars — refreshing (${rejects})`);
-        if (!triggerRefresh()) maybeReload();
+    // The login screen may have gone away while the model was running (a submit
+    // landed, or the page navigated). Never touch a page we are no longer
+    // active on.
+    if (inFlight !== job) return;
+    inFlight = null;
+    if (!extensionAlive()) {
+      retire();
+      return;
+    }
+
+    // The answer belongs to `src`. If another captcha is showing by now, drop
+    // it; the watchdog reads the new one.
+    const current = findCaptchaImg();
+    if (!current || current.src !== src) {
+      showStatus("captcha changed");
+      wakeWatchdog();
+      return;
+    }
+
+    if (!res.ok) onFailure(res.error || "unknown error");
+    else if (!Core.isCaptchaText(res.text)) onReject(src, res.text);
+    else onAnswer(src, res.text, res.ms, job.manual);
+  }
+
+  function onFailure(error) {
+    failures += 1;
+    const pace = Core.failurePaceMs(failures);
+    cooldownUntil = now() + pace;
+    showStatus(pace === Infinity ? error + " — press Solve to try again" : error, true);
+  }
+
+  // Only a full six-character reading is an answer. A short or malformed
+  // reading means a glyph was dropped, so the field stays empty and the captcha
+  // is replaced until something readable comes back.
+  function onReject(src, text) {
+    failures = 0;
+    const what = `"${text}" is not ${CAPTCHA_LEN} chars`;
+
+    // Do not replace an image the user has already typed an answer for, and do
+    // not press the site's buttons when only suggestions were asked for.
+    if (typedSrc === src || suggesting()) {
+      lastSolvedSrc = src;
+      lastSolvedText = null;
+      showStatus(what + " — type it in, or refresh the image", true);
+      return;
+    }
+
+    lastSolvedSrc = null; // do not treat this image as solved
+    lastSolvedText = null;
+    rejects += 1;
+    // Retry forever, but slow down if a page keeps producing short readings,
+    // so a broken captcha cannot spin the refresh control.
+    cooldownUntil = now() + Core.rejectPaceMs(rejects);
+    showStatus(`${what} — refreshing (${rejects})`);
+    if (!triggerRefresh()) {
+      maybeReload(() => {
+        const img = findCaptchaImg();
+        return !img || img.src === src;
+      });
+    }
+  }
+
+  function onAnswer(src, text, ms, manual) {
+    rejects = 0;
+    failures = 0;
+    cooldownUntil = 0;
+    lastSolvedSrc = src;
+    lastSolvedText = text;
+    clearReloadCount();
+
+    if (suggesting()) {
+      suggestion = { text, src };
+      showStatus(`${text} — press Use to fill it in`);
+      return;
+    }
+
+    const { text: field } = findFields();
+    if (field && !manual) {
+      const focused = document.activeElement === field;
+      if (!Core.mayFill({ value: field.value, lastFilled, typedSrc, src, focused })) {
+        showStatus(`${text} — kept what you typed`);
         return;
       }
+    }
+    if (fill(text, src)) showStatus(`${text} (${ms}ms)`);
+  }
 
-      rejects = 0;
-      lastSolvedSrc = srcAtSolve;
-      lastSolvedText = res.text;
-      clearReloadCount();
-      setNativeValue(text, res.text);
-      if (hidden) hidden.value = res.text;
-      showStatus(res.text + " (" + res.ms + "ms)");
-    });
+  function fill(text, src) {
+    const { text: field, hidden } = findFields();
+    if (!field) {
+      showStatus("captcha field not found", true);
+      return false;
+    }
+    lastFilled = text;
+    filledSrc = src;
+    typedSrc = null;
+    setNativeValue(field, text);
+    if (hidden) {
+      hidden.value = text;
+      hiddenByUs = text;
+    }
     return true;
   }
 
-  // Manual / boot path: wait for the image, poke refresh, then reload once.
-  async function ensureAndSolve(manual) {
-    if (!manual && !isLoginForm()) return;
-    for (let attempt = 0; attempt < 6; attempt++) {
-      if (isCaptchaImg(findCaptchaImg())) {
-        if (solveNow(manual)) return;
-      }
-      if (attempt > 0 && attempt % 2 === 0 && triggerRefresh()) {
-        showStatus("refreshing captcha…");
-      }
-      await sleep(1200);
+  function useSuggestion() {
+    if (!suggestion) return;
+    const { text, src } = suggestion;
+    suggestion = null;
+    const img = findCaptchaImg();
+    if (!img || img.src !== src) {
+      showStatus("captcha changed");
+      wakeWatchdog();
+      return;
     }
+    if (!fill(text, src)) return;
+    showStatus(`${text} (filled)`);
+    const { text: field } = findFields();
+    if (field) field.focus(); // the Use button has just disappeared
+  }
+
+  // Remember which image the user was typing for, and keep the hidden copy in
+  // step when they correct a reading. Our own events are not trusted ones.
+  function onUserInput(event) {
+    if (!active || !event.isTrusted) return;
+    const { text, hidden } = findFields();
+    if (!text || event.target !== text) return;
+    const img = findCaptchaImg();
+    typedSrc = img ? img.src : null;
+    if (hidden && hiddenByUs !== null && hidden.value === hiddenByUs) {
+      hidden.value = text.value;
+      hiddenByUs = text.value;
+    }
+  }
+
+  // Manual / boot path: wait for the image, poke refresh, then reload once.
+  // Only one of these runs at a time; a newer one replaces an older one.
+  let recovery = 0;
+
+  async function recover(manual) {
+    if (!active) return;
+    if (!extensionAlive()) {
+      retire();
+      return;
+    }
+    const run = ++recovery;
     if (manual) {
-      showStatus("captcha not available");
+      failures = 0;
+      cooldownUntil = 0;
+    }
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const img = findCaptchaImg();
+      if (isCaptchaImg(img)) {
+        // Being read already: a press of Solve still counts for that reading.
+        if (inFlight) inFlight.manual = inFlight.manual || manual;
+        else if (manual || img.src !== lastSolvedSrc) solveNow(manual);
+        return;
+      }
+      if (attempt > 0 && attempt % 2 === 0 && (manual || !suggesting()) && triggerRefresh()) {
+        showStatus("refreshing captcha…");
+      } else if (manual && attempt === 0) {
+        showStatus("captcha not loaded yet");
+      }
+      await sleepWhileVisible(RECOVER_MS);
+      if (run !== recovery || !active) return;
+    }
+    if (manual || suggesting()) {
+      showStatus("captcha not available", true);
       return;
     }
     showStatus("captcha not loading…");
-    maybeReload();
+    maybeReload(() => !isCaptchaImg(findCaptchaImg()));
   }
 
   // ---- Watchdog: re-solve whenever the captcha image changes -------------
 
-  let watchdog = null;
+  let timer = null;
+  let timerDue = 0;
+  let missingTicks = 0;
+  let dormantTicks = 0;
+  let visibleWaiters = [];
 
-  function tick() {
-    if (!active) return;
-    if (inFlight) return;
-    if (Date.now() < cooldownUntil) return;
+  function schedule(ms) {
+    clearTimeout(timer);
+    timer = null;
+    // No polling in a hidden tab; onVisibility() picks up from there.
+    if (gone || !running || document.hidden) return;
+    timerDue = now() + ms;
+    timer = setTimeout(onTimer, ms);
+  }
 
+  // Back to the normal pace after something changed.
+  function wakeWatchdog() {
+    if (active && timer && timerDue - now() > POLL_MS) schedule(POLL_MS);
+  }
+
+  function onTimer() {
+    timer = null;
+    if (!extensionAlive()) {
+      retire();
+      return;
+    }
+    if (active) {
+      schedule(watch());
+      return;
+    }
+    // Not the login screen yet (the role picker, a dashboard): look for the
+    // form to appear in-page for a bounded time. A real navigation re-injects
+    // the script anyway, so this only covers in-page transitions.
+    if (isLoginScreen()) {
+      activate();
+      return;
+    }
+    dormantTicks += 1;
+    if (dormantTicks < DORMANT_TICKS) schedule(DORMANT_MS);
+  }
+
+  // One look at the page. Returns the delay until the next one.
+  function watch() {
     // The login form disappearing means the login screen is behind us. Give it
     // a few ticks so a transient DOM swap does not kill the extension, then go
-    // dormant: no pill, no interval, no solving.
+    // dormant: no pill, no solving.
     if (!isLoginScreen()) {
       missingTicks += 1;
-      if (missingTicks >= 3) deactivate();
-      return;
+      if (missingTicks >= 3) {
+        deactivate();
+        return DORMANT_MS;
+      }
+      return POLL_MS;
     }
     missingTicks = 0;
+    if (inFlight) return POLL_MS;
 
     const img = findCaptchaImg();
-    if (!isCaptchaImg(img)) return;
+    if (!isCaptchaImg(img)) return POLL_MS;
     if (img.src === lastSolvedSrc) {
-      // Same captcha: make sure the value is still in the field. The site clears
-      // it on a failed submit without always issuing a new image.
-      if (lastSolvedText) {
-        const { text } = findFields();
-        // Never fight the user: if they are typing in the field, leave it alone.
-        if (text && !text.value && document.activeElement !== text) {
-          setNativeValue(text, lastSolvedText);
-          showStatus(lastSolvedText + " (refilled)");
-        }
-      }
+      refill();
+      return SETTLED_MS;
+    }
+    // A new image is worth trying even after giving up on the previous one.
+    if (cooldownUntil === Infinity && img.src !== triedSrc) cooldownUntil = 0;
+    if (cooldownUntil === Infinity) return SETTLED_MS;
+    if (now() < cooldownUntil) return POLL_MS;
+    solveNow(false);
+    return POLL_MS;
+  }
+
+  // Same captcha: make sure the value is still in the field. The site clears it
+  // on a failed submit without always issuing a new image.
+  function refill() {
+    if (!lastSolvedText || filledSrc !== lastSolvedSrc) return; // not filled by us
+    if (typedSrc === lastSolvedSrc) return; // the user took over
+    const { text } = findFields();
+    if (text && !text.value && document.activeElement !== text) {
+      if (fill(lastSolvedText, lastSolvedSrc)) showStatus(lastSolvedText + " (refilled)");
+    }
+  }
+
+  function sleepWhileVisible(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms)).then(() =>
+      document.hidden ? new Promise((resolve) => visibleWaiters.push(resolve)) : undefined
+    );
+  }
+
+  function onVisibility() {
+    if (document.hidden) {
+      clearTimeout(timer);
+      timer = null;
       return;
     }
-    solveNow(false);
+    const waiting = visibleWaiters;
+    visibleWaiters = [];
+    waiting.forEach((resolve) => resolve());
+    if (running && !timer && (active || dormantTicks < DORMANT_TICKS)) schedule(0);
   }
 
-  function startWatchdog() {
-    if (watchdog) return;
-    // 400 ms is cheap (one querySelector) and catches src swaps, element
-    // replacement, and late-decoding images alike.
-    watchdog = setInterval(tick, 400);
-  }
-
-  function stopWatchdog() {
-    if (!watchdog) return;
-    clearInterval(watchdog);
-    watchdog = null;
+  // `load` does not bubble, but it can be captured: a freshly decoded image
+  // brings a settled watchdog back to its normal pace.
+  function onImageLoad(event) {
+    if (event.target && event.target.tagName === "IMG") wakeWatchdog();
   }
 
   // ---- Activation: login screen only --------------------------------------
 
   // The content script is injected on every supported page, but the extension
-  // only works on the login screen. Everywhere else it stays dormant:
-  // no pill in the DOM, no timer running, no messages sent.
-
-  let active = false;
-  let dormantTimer = null;
-  let missingTicks = 0;
-
-  function isLoginScreen() {
-    return isLoginForm() || !!document.querySelector("#captchaBlock");
-  }
+  // only works on the login screen. Everywhere else it stays dormant: no pill
+  // in the DOM, no messages sent, and after a minute no timer either.
 
   function activate() {
     if (active) return;
     active = true;
     missingTicks = 0;
     ensurePill();
-    startWatchdog();
+    schedule(POLL_MS);
     if (isLoginForm()) {
-      ensureAndSolve(false); // recover if the captcha is missing at load
+      recover(false); // recover if the captcha is missing at load
     } else {
       showStatus("waiting for login form");
     }
@@ -443,57 +656,104 @@
 
   function deactivate() {
     if (!active) return;
+    setErrorState(false);
     active = false;
-    stopWatchdog();
-    if (dormantTimer) {
-      clearInterval(dormantTimer);
-      dormantTimer = null;
-    }
+    recovery += 1; // stops a recover() loop
+    clearTimeout(reloadTimer);
+    reloadTimer = null;
     if (pill) {
       pill.remove();
       pill = null;
       statusEl = null;
+      useBtn = null;
     }
+    suggestion = null;
+    inFlight = null;
     lastSolvedSrc = null;
     lastSolvedText = null;
+    lastFilled = null;
+    filledSrc = null;
+    typedSrc = null;
+    hiddenByUs = null;
+    triedSrc = null;
+    raster = null;
     rejects = 0;
+    failures = 0;
     cooldownUntil = 0;
     // If this page ever shows the login form again without a reload (logout),
-    // come back to life for it. The watcher is bounded, so a dashboard that
-    // stays put costs one 700 ms timer that stops after a minute.
-    waitForLogin();
+    // come back to life for it, for a bounded time.
+    dormantTicks = 0;
   }
 
-  // On a page that is not the login screen yet (the role picker, a dashboard),
-  // watch for the form to appear in-page for a bounded time. A real navigation
-  // re-injects the script anyway, so this only covers in-page transitions.
-  function waitForLogin() {
-    if (dormantTimer) return;
-    let ticks = 0;
-    dormantTimer = setInterval(() => {
-      ticks += 1;
-      if (isLoginScreen()) {
-        clearInterval(dormantTimer);
-        dormantTimer = null;
-        activate();
-        return;
+  // The extension was updated, reloaded or removed. This copy can do nothing
+  // any more, so it takes its timers, listeners and pill with it.
+  function retire() {
+    if (gone) return;
+    gone = true;
+    clearTimeout(timer);
+    timer = null;
+    deactivate();
+    document.removeEventListener("visibilitychange", onVisibility);
+    document.removeEventListener("input", onUserInput, true);
+    document.removeEventListener("load", onImageLoad, true);
+  }
+
+  // ---- Settings -----------------------------------------------------------
+
+  function applySettings(next) {
+    const modeChanged = next.fillMode !== settings.fillMode;
+    settings = next;
+    const shouldRun = Settings.runsOn(settings, location.hostname);
+    if (shouldRun !== running) {
+      running = shouldRun;
+      if (running) {
+        dormantTicks = 0;
+        if (isLoginScreen()) activate();
+        else schedule(DORMANT_MS);
+      } else {
+        deactivate();
+        clearTimeout(timer);
+        timer = null;
       }
-      if (ticks >= 85) {
-        // ~60 s: this page is not going to become a login form.
-        clearInterval(dormantTimer);
-        dormantTimer = null;
+    } else if (active && modeChanged) {
+      if (suggestion) {
+        suggestion = null;
+        showStatus("idle");
       }
-    }, 700);
+      if (filledSrc !== lastSolvedSrc) lastSolvedSrc = null; // read again in the new mode
+    }
+    renderPill();
+  }
+
+  // chrome.storage.local is the single source of truth, and every tab renders
+  // whatever is stored. Reads can finish out of order; only the newest counts.
+  let settingsRead = 0;
+
+  async function loadSettings() {
+    const read = ++settingsRead;
+    let stored = null;
+    try {
+      stored = await chrome.storage.local.get(Settings.DEFAULTS);
+    } catch (_) {
+      // storage unavailable: run with the defaults
+    }
+    if (read === settingsRead && !gone) applySettings(Settings.normalise(stored));
   }
 
   function boot() {
-    loadPillPref(); // registers the visibility listener while there is no pill
-    if (isLoginScreen()) activate();
-    else waitForLogin();
+    document.addEventListener("visibilitychange", onVisibility);
+    document.addEventListener("input", onUserInput, true);
+    document.addEventListener("load", onImageLoad, true);
+    try {
+      chrome.storage.onChanged.addListener((_changes, area) => {
+        if (area === "local") loadSettings();
+      });
+    } catch (_) {}
+    loadSettings();
   }
 
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", boot);
+    document.addEventListener("DOMContentLoaded", boot, { once: true });
   } else {
     boot();
   }

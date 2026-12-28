@@ -1,12 +1,12 @@
 <!doctype html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <title>Captcha — self test</title>
     <link rel="stylesheet" href="test.css" />
   </head>
   <body>
-    <h2>Captcha — self test</h2>
+    <h1>Captcha — self test</h1>
     <p>
       Paste a captcha <code>data:image/...;base64,...</code> URL, or pick a saved
       captcha image file. This runs the same model and preprocessing as the
@@ -14,14 +14,16 @@
     </p>
 
     <div class="row">
+      <label for="file">Image file</label>
       <input type="file" id="file" accept="image/*" />
     </div>
     <div class="row">
+      <label for="dataUrl">Or a data URL</label>
       <textarea id="dataUrl" rows="3" class="wide"
         placeholder="data:image/jpeg;base64,..."></textarea>
     </div>
     <div class="row">
-      <button id="run">Run</button>
+      <button id="run" type="button">Run</button>
     </div>
 
     <div class="row">
@@ -29,10 +31,12 @@
       <canvas id="scaled" width="200" height="40" hidden></canvas>
     </div>
 
-    <h3>Result</h3>
-    <div id="out">idle</div>
+    <h2>Result</h2>
+    <div id="out" role="status">idle</div>
 
     <script src="vendor/ort/ort.wasm.min.js"></script>
-    <script src="test.js"></script>
+    <script src="lib/core.js"></script>
+    <script src="lib/model.js"></script>
+    <script src="selftest.js"></script>
   </body>
 </html>

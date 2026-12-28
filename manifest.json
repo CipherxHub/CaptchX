@@ -10,6 +10,7 @@
     "https://vtop.vitap.ac.in/*",
     "https://vtopcc.vit.ac.in/*"
   ],
+  "minimum_chrome_version": "110",
   "background": { "service_worker": "background.js" },
   "action": {
     "default_title": "CaptchX — show or hide the status pill",
@@ -40,7 +41,7 @@
         "https://vtop.vitap.ac.in/*",
         "https://vtopcc.vit.ac.in/*"
       ],
-      "js": ["content.js"],
+      "js": ["lib/core.js", "lib/settings.js", "content.js"],
       "run_at": "document_idle"
     }
   ],
