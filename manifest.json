@@ -11,6 +11,7 @@
     "https://vtopcc.vit.ac.in/*"
   ],
   "minimum_chrome_version": "110",
+  "options_ui": { "page": "options.html", "open_in_tab": true },
   "background": { "service_worker": "background.js" },
   "action": {
     "default_title": "CaptchX — show or hide the status pill",
