@@ -33,17 +33,29 @@ Want to see it work? Press **Alt+Shift+X** or click the toolbar icon to show a s
 
 Only on the sites listed in [`manifest.json`](manifest.json), and only on their login screen. After you sign in, it switches itself off.
 
+You can also switch it off for one site, or altogether, in the options.
+
 It's built for one login page layout. To use it on another site with the same layout, add the address to both lists in the manifest.
+
+## Options
+
+Right-click the toolbar icon and choose **Options**:
+
+- **On or off**, for everything or per site.
+- **Suggest only.** CaptchX shows its reading and waits until you press **Use**. It types nothing, and never refreshes or reloads the page by itself.
+- **Status label**, always shown or hidden.
+
+If a captcha can't be read because of an error, the toolbar icon shows a red **!**. The label says what went wrong.
 
 ## Privacy
 
 - Nothing leaves your browser. There is no analytics and no update check.
 - It doesn't read your username, password, cookies or anything after sign-in.
-- It stores one setting: whether the status label is shown.
+- It stores only your choices from the options page.
 
 ## When it gets one wrong
 
-It mixes up look-alikes such as `B` and `8`, or `G` and `6`. A wrong answer costs you one extra try, and the next captcha is filled in for you. If a reading isn't exactly six characters, it asks for a new image instead of guessing.
+It mixes up look-alikes such as `B` and `8`, or `G` and `6`. A wrong answer costs you one extra try, and the next captcha is filled in for you. If you have started typing the answer yourself, it leaves your text alone. If a reading isn't exactly six characters, it asks for a new image instead of guessing.
 
 ## Learn more
 

@@ -21,6 +21,8 @@ The short version is in the [README](../README.md).
 - Only accepts a **six-character** reading. A login captcha is always exactly six
   upper-case alphanumerics, so a short or malformed reading means a glyph was
   dropped: the field is left empty, the captcha is refreshed, and it tries again.
+- Drops a reading when the image changed while the model was running, and leaves
+  the field alone when you have typed something for the current image.
 
 ## Showing the status pill
 
@@ -43,6 +45,26 @@ If `Alt+Shift+X` does nothing, the shortcut was taken by another extension;
 assign one at `chrome://extensions/shortcuts` (or `edge://extensions/shortcuts`).
 The toolbar icon always works.
 
+The pill is announced by screen readers without taking the focus, its buttons
+work from the keyboard, and errors are spelled out as well as coloured. It has no
+animation.
+
+## Options
+
+Open them from the toolbar icon's right-click menu, or from **Details** on the
+extensions page. Changes apply at once, also in tabs that are already open.
+
+| Option | Default | What it does |
+|---|---|---|
+| CaptchX is on | on | the master switch; while it is off, the toolbar icon opens this page |
+| When a captcha has been read | fill it in | or only suggest it, and wait for **Use** in the pill |
+| Sites | all on | switches single sites off; the list comes from `manifest.json` |
+| Always show the status label | off | the same setting as the toolbar icon and Alt+Shift+X |
+
+In suggest mode the pill shows itself while a reading waits for you. CaptchX then
+never presses the site's refresh control or reloads the page on its own. When the
+image is missing, the **Solve** button does press the refresh control.
+
 ## Using it
 
 | Pill text | Meaning |
@@ -51,22 +73,34 @@ The toolbar icon always works.
 | `waiting for login form` | the captcha block is there but the username field is not |
 | `reading…` | running the model |
 | `6FW3KU (20ms)` | solved, and the field has been filled |
+| `6FW3KU — press Use to fill it in` | suggest mode: waiting for you |
+| `6FW3KU — kept what you typed` | solved, but you had typed something; **Solve** replaces it |
+| `captcha changed` | the image was replaced during the reading; the new one is next |
 | `refreshing captcha…` | clicking the site's own refresh control |
 | `captcha missing — reloading` | no captcha rendered; reloading the page |
 | `captcha missing — reload the page` | gave up after 3 reloads (refresh manually) |
+| `captcha not available` | no captcha image turned up; refresh the page |
 | `captcha field not found` | the page markup is not the expected login form |
 | `"AB12C" is not 6 chars — refreshing (2)` | the reading was rejected; asking for a new captcha (it backs off if this keeps happening) |
-| `failed: …` / `error: …` | the model or the message channel failed |
+| `"AB12C" is not 6 chars — type it in, or refresh the image` | the same, in suggest mode or when you had already typed an answer |
+| `captcha error: …` | the model or the message channel failed; it tries again after 5, 10 and 20 seconds, then waits for **Solve** or a new image |
 
-These appear only while the pill is shown; the filling happens either way.
+These appear only while the pill is shown; the filling happens either way. An
+error starts with `captcha error:` and also puts a red **!** on the toolbar icon
+for that tab.
 
-The **Solve** button forces a re-read of the current image.
+The **Solve** button forces a re-read of the current image, and replaces what is
+in the field (in suggest mode it still waits for **Use**).
 
 Pressing the site's refresh button (⟳ next to the image) swaps the image; the
-extension notices the new image within ~400 ms and re-solves it, so the field
-never holds a stale answer. If the page clears the field without changing the
-image, the last answer is put back — but never while the field has focus, so
-manual typing is not overridden.
+extension notices the new image, normally within ~400 ms, and re-solves it, so
+the field does not keep a stale answer. If the page clears the field without
+changing the image, the last answer is put back within about a second — but never
+while the field has focus or after you edited it, so manual typing is not
+overridden.
+
+After the extension itself is updated or reloaded, login pages that were already
+open need a refresh.
 
 ## Self test
 
@@ -76,14 +110,16 @@ that WebAssembly works on your machine:
 1. Copy the extension ID from its card on the extensions page.
 2. Open `chrome-extension://<ID>/test.html`.
 3. Pick a captcha image or paste a `data:image/...;base64,...` URL, then click
-   **Run**. You should get the text, the output shape (`50x1x37`) and a timing.
+   **Run**. You should get the text, the output shape (`50x1x37`) and the load
+   and inference times.
 
 ## How it works
 
 ```
 content.js    finds the captcha image, draws it to a 200×40 canvas, reads luminance
-background.js creates the offscreen document once and relays messages
-offscreen.js  inflates the wasm + model, runs inference, CTC-decodes the output
+background.js checks the sender, opens the offscreen document, relays messages
+offscreen.js  loads the model once, answers, reports when it has been idle
+lib/model.js  inflates the wasm + model, runs inference, CTC-decodes the output
 content.js    writes the text into input[name="captchaStr"] and gResponse
 content.js    activates only on the login screen; removes itself after login
 background.js also toggles the status pill from the toolbar icon / Alt+Shift+X
@@ -97,6 +133,16 @@ so extension pages are cross-origin isolated, which enables `SharedArrayBuffer`
 and therefore multi-threaded wasm. It falls back to a single thread when
 isolation is unavailable.
 
+The offscreen document is created for the first captcha and closed after two
+minutes without one, which frees the memory the model needs. If the model fails
+to load, the document is closed as well, because ONNX Runtime cannot start twice
+in the same page. The pixels travel between the parts as base64, about 11 KB per
+captcha.
+
+The page is checked every 400 ms while something is expected to happen, every
+1.2 s once the current captcha is dealt with, and not at all while the tab is
+hidden.
+
 ## Size and speed
 
 | Asset | Size |
@@ -104,14 +150,14 @@ isolation is unavailable.
 | `model/captcha.onnx.gz` (int8, gzip) | 4.0 MB |
 | `vendor/ort/ort-wasm-simd-threaded.wasm.gz` | 2.8 MB |
 | `vendor/ort/ort.wasm.min.js` + `.mjs` | 71 KB |
-| extension code (js/html/css/icons) | ~27 KB |
+| extension code (js/html/css/icons) | ~57 KB |
 | **total** | **≈ 6.9 MB** |
 
 - Both large assets are shipped gzip-compressed and inflated in memory
   (`DecompressionStream`), because on-disk size is what costs the user.
 - Warm inference is ~20 ms single-threaded in Chromium's wasm runtime. Session
-  init, including both inflations and a warm-up pass, is ~0.4 s and runs eagerly
-  at startup so the first real solve does not pay it.
+  init, including both inflations and a warm-up pass, is ~0.4 s. It is paid by the
+  first captcha, and again by the first one after two idle minutes.
 
 ## Model
 
@@ -152,6 +198,18 @@ node -e "const fs=require('fs'),z=require('zlib');const b=fs.readFileSync('model
 - It is written for one specific page layout. If the site changes its markup,
   the selectors in `content.js` need updating.
 
+## Tests
+
+The tests use Node's built-in runner and need no packages (Node 22 or newer):
+
+```powershell
+node --test
+```
+
+They run the real scripts against small stand-ins for the browser, on made-up
+pages. They do not run the model; the self-test page does that. Every push also
+runs them on GitHub, and checks that the ZIP builds.
+
 ## Releases
 
 The downloadable ZIP is built from the tagged source with `pack.ps1`, which
@@ -170,9 +228,14 @@ source of truth is always the tagged commit.
 ```
 manifest.json      MV3 manifest: permissions, host scope, CSP, COOP/COEP
 background.js      service worker; offscreen lifecycle, message relay, pill toggle
-offscreen.html/js  wasm host; gzip inflate, ORT session, inference, CTC decode
+offscreen.html/js  wasm host; answers the service worker
 content.js         page script; finds the captcha, fills the form, status pill
-test.html/js/css   standalone model check
+options.html/js/css  options page
+lib/core.js        pixel packing, answer and retry rules
+lib/settings.js    settings, site list, message sender checks
+lib/model.js       gzip inflate, ORT session, inference, CTC decode
+test.html/css, selftest.js  standalone model check
+tests/             automated tests, not part of the ZIP
 icons/             toolbar icons, 16/32/48/128 px
 pack.ps1           builds release/CaptchX-<version>.zip for a release
 model/             captcha.onnx.gz (int8 CRNN, gzipped)
