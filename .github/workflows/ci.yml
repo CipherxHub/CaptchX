@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax check
+        run: |
+          for f in *.js lib/*.js tests/*.js; do node --check "$f"; done
+      - name: Tests
+        run: node --test
+
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the ZIP
+        shell: powershell
+        run: |
+          $version = (Get-Content manifest.json -Raw | ConvertFrom-Json).version
+          .\pack.ps1 -Version $version
