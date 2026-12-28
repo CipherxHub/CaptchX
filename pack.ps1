@@ -68,7 +68,21 @@ try {
     $zip = Join-Path $outDir "CaptchX-$Version.zip"
     if (Test-Path $zip) { Remove-Item $zip -Force }
 
-    Compress-Archive -Path $pkg -DestinationPath $zip -CompressionLevel Optimal
+    # Compress-Archive in Windows PowerShell 5.1 writes "\" into the entry names,
+    # which other systems unpack as one flat folder of oddly named files. Adding
+    # the entries by hand keeps the "/" the ZIP format asks for.
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($f in $runtime + $docs) {
+            [void] [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $archive, (Join-Path $pkg $f), "CaptchX/$f",
+                [IO.Compression.CompressionLevel]::Optimal)
+        }
+    }
+    finally {
+        $archive.Dispose()
+    }
 
     $size = (Get-Item $zip).Length
     $count = (Get-ChildItem $pkg -Recurse -File).Count
