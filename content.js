@@ -23,6 +23,7 @@
   const DORMANT_TICKS = 85; // ~60 s, then stop looking
   const RECOVER_MS = 1200; // between attempts to get a missing captcha
   const REPLY_TIMEOUT_MS = 30000;
+  const WARM_EVERY_MS = 60000; // keeps the model loaded while a login page is open
 
   const FIELD_SELECTOR = 'input[name="captchaStr"], #captchaStr, input[id*="captcha" i]';
 
@@ -327,6 +328,20 @@
     }
   }
 
+  // Loading the model takes far longer than reading a captcha, so it starts as
+  // soon as the login screen shows, usually before the captcha has arrived.
+  let warmedAt = -Infinity;
+
+  function warmUp() {
+    if (now() - warmedAt < WARM_EVERY_MS || cooldownUntil === Infinity) return;
+    warmedAt = now();
+    try {
+      chrome.runtime.sendMessage({ type: "CAPTCHX_WARM_UP" }).catch(() => {});
+    } catch (_) {
+      // extension reloaded: onTimer() notices
+    }
+  }
+
   // Reads the current image, if there is one and no other reading is running.
   async function solveNow(manual) {
     if (inFlight) return;
@@ -369,7 +384,7 @@
     const current = findCaptchaImg();
     if (!current || current.src !== src) {
       showStatus("captcha changed");
-      wakeWatchdog();
+      lookNow();
       return;
     }
 
@@ -549,6 +564,10 @@
     if (active && timer && timerDue - now() > POLL_MS) schedule(POLL_MS);
   }
 
+  function lookNow() {
+    schedule(0);
+  }
+
   function onTimer() {
     timer = null;
     if (!extensionAlive()) {
@@ -584,6 +603,7 @@
       return POLL_MS;
     }
     missingTicks = 0;
+    warmUp();
     if (inFlight) return POLL_MS;
 
     const img = findCaptchaImg();
@@ -595,7 +615,7 @@
     // A new image is worth trying even after giving up on the previous one.
     if (cooldownUntil === Infinity && img.src !== triedSrc) cooldownUntil = 0;
     if (cooldownUntil === Infinity) return SETTLED_MS;
-    if (now() < cooldownUntil) return POLL_MS;
+    if (now() < cooldownUntil) return Math.min(POLL_MS, cooldownUntil - now());
     solveNow(false);
     return POLL_MS;
   }
@@ -629,10 +649,14 @@
     if (running && !timer && (active || dormantTicks < DORMANT_TICKS)) schedule(0);
   }
 
-  // `load` does not bubble, but it can be captured: a freshly decoded image
-  // brings a settled watchdog back to its normal pace.
+  // `load` does not bubble, but it can be captured: a captcha is read the moment
+  // it has loaded, without waiting for the next look at the page. Any other
+  // image only brings a settled watchdog back to its normal pace.
   function onImageLoad(event) {
-    if (event.target && event.target.tagName === "IMG") wakeWatchdog();
+    const img = event.target;
+    if (!img || img.tagName !== "IMG") return;
+    if (isCaptchaImg(img)) lookNow();
+    else wakeWatchdog();
   }
 
   // ---- Activation: login screen only --------------------------------------
@@ -646,6 +670,7 @@
     active = true;
     missingTicks = 0;
     ensurePill();
+    warmUp();
     schedule(POLL_MS);
     if (isLoginForm()) {
       recover(false); // recover if the captcha is missing at load

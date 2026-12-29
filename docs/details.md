@@ -93,7 +93,7 @@ The **Solve** button forces a re-read of the current image, and replaces what is
 in the field (in suggest mode it still waits for **Use**).
 
 Pressing the site's refresh button (⟳ next to the image) swaps the image; the
-extension notices the new image, normally within ~400 ms, and re-solves it, so
+extension reads the new image as soon as it has loaded, so
 the field does not keep a stale answer. If the page clears the field without
 changing the image, the last answer is put back within about a second — but never
 while the field has focus or after you edited it, so manual typing is not
@@ -133,13 +133,15 @@ so extension pages are cross-origin isolated, which enables `SharedArrayBuffer`
 and therefore multi-threaded wasm. It falls back to a single thread when
 isolation is unavailable.
 
-The offscreen document is created for the first captcha and closed after two
-minutes without one, which frees the memory the model needs. If the model fails
+The offscreen document is created when a login page opens, so the model is
+usually ready before the captcha arrives. It stays while that page is visible and
+closes ten minutes later, which frees the memory the model needs. If the model fails
 to load, the document is closed as well, because ONNX Runtime cannot start twice
 in the same page. The pixels travel between the parts as base64, about 11 KB per
 captcha.
 
-The page is checked every 400 ms while something is expected to happen, every
+A captcha is read when its image finishes loading. As a safety net, the page is
+also checked every 400 ms while something is expected to happen, every
 1.2 s once the current captcha is dealt with, and not at all while the tab is
 hidden.
 
@@ -156,8 +158,8 @@ hidden.
 - Both large assets are shipped gzip-compressed and inflated in memory
   (`DecompressionStream`), because on-disk size is what costs the user.
 - Warm inference is ~20 ms single-threaded in Chromium's wasm runtime. Session
-  init, including both inflations and a warm-up pass, is ~0.4 s. It is paid by the
-  first captcha, and again by the first one after two idle minutes.
+  init, including both inflations and a warm-up pass, is ~0.4 s. It starts when
+  the login page opens, and again after ten idle minutes.
 
 ## Model
 

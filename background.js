@@ -6,7 +6,7 @@
 //
 //   content script --pixels--> background --relay--> offscreen (ORT) --text--> back
 //
-// The offscreen document is created for the first captcha, reused, and closed
+// The offscreen document is created when a login page opens, reused, and closed
 // again when it has been idle for a while. This worker can be stopped and
 // restarted at any time, so nothing here assumes its variables survived.
 
@@ -100,6 +100,13 @@ async function askOffscreen(pixels) {
   throw new Error("the model page did not answer");
 }
 
+// A login page is open: have the model ready before its captcha arrives, and
+// tell a document that is already there not to close yet.
+async function warmUp() {
+  await ensureOffscreen();
+  await chrome.runtime.sendMessage({ target: "offscreen", type: "CAPTCHX_KEEP_WARM" });
+}
+
 async function solve(pixels) {
   if (!Core.isPackedPixels(pixels)) return { ok: false, error: "bad pixel buffer" };
   pending += 1;
@@ -151,6 +158,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === "CAPTCHX_ERROR_STATE") {
     setErrorBadge(sender.tab.id, msg.failed === true);
+    return false;
+  }
+
+  if (msg.type === "CAPTCHX_WARM_UP") {
+    warmUp().catch(() => {}); // a real problem shows up on the first captcha
     return false;
   }
 

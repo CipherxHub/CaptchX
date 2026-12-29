@@ -128,6 +128,21 @@ test("a failed model load closes the document, so the next try is a clean one", 
   assert.equal(w.created, 2);
 });
 
+test("a login page gets the model ready, and its captcha shares that document", async () => {
+  const w = makeWorker();
+  w.send({ type: "CAPTCHX_WARM_UP" });
+  await settle();
+  const reply = w.solve();
+  await w.clock.advance(1000);
+  assert.equal((await reply).text, "ABC123");
+  assert.equal(w.created, 1);
+
+  const other = makeWorker();
+  other.send({ type: "CAPTCHX_WARM_UP" }, { id: "test-id", tab: { id: 1 }, url: "https://other.example.net/" });
+  await other.clock.advance(1000);
+  assert.equal(other.created, 0, "not for other sites");
+});
+
 test("an idle document is closed, but not under a running request", async () => {
   let finish;
   const w = makeWorker({ exists: true, reply: () => new Promise((r) => (finish = r)) });

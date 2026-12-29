@@ -23,8 +23,8 @@ test("reads a new image and reuses the canvas", async () => {
   const page = await makePage({ answers: ["ABC123", "DEF456"] });
   await page.clock.advance(3000);
   page.showCaptcha("two");
-  await page.clock.advance(400);
-  assert.equal(page.field.value, "DEF456");
+  await page.clock.advance(0);
+  assert.equal(page.field.value, "DEF456", "read as soon as it has loaded");
   assert.equal(page.solves.length, 2);
   assert.equal(page.canvases, 1);
 });
@@ -37,6 +37,24 @@ test("an image that loads late is read once and not refreshed away", async () =>
   assert.equal(page.solves.length, 1);
   assert.equal(page.refreshes, 0);
   assert.equal(page.reloads, 0);
+});
+
+test("loads the model before the captcha arrives, and keeps it while the page is open", async () => {
+  const page = await makePage({ captcha: null });
+  assert.equal(page.warmUps, 1);
+  assert.equal(page.solves.length, 0);
+  page.showCaptcha("one");
+  await page.clock.advance(5 * 60_000);
+  assert.ok(page.warmUps >= 5 && page.warmUps <= 6, String(page.warmUps));
+
+  page.setHidden(true);
+  const before = page.warmUps;
+  await page.clock.advance(5 * 60_000);
+  assert.equal(page.warmUps, before, "not for a hidden tab");
+
+  const elsewhere = await makePage({ login: false });
+  await elsewhere.clock.advance(60_000);
+  assert.equal(elsewhere.warmUps, 0);
 });
 
 test("a slow reading does not make it press refresh", async () => {
@@ -186,6 +204,7 @@ test("does nothing when switched off, and follows the switch", async () => {
     await page.clock.advance(60_000);
     assert.equal(page.solves.length, 0);
     assert.equal(page.pill(), null);
+    assert.equal(page.warmUps, 0);
     assert.equal(page.clock.fired, 0);
 
     await page.storage.local.set({ enabled: true, sitesOff: [] });

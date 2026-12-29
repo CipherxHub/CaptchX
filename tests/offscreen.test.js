@@ -30,7 +30,9 @@ function makeOffscreen(reader) {
       const msg = { target: "offscreen", type: "CAPTCHA_SOLVE_OFFSCREEN", pixels };
       if (listener(msg, sender, resolve) !== true) resolve("ignored");
     });
-  return { clock, sent, ask };
+  const keepWarm = (sender = { id: "test-id" }) =>
+    listener({ target: "offscreen", type: "CAPTCHX_KEEP_WARM" }, sender, () => {});
+  return { clock, sent, ask, keepWarm };
 }
 
 test("answers the service worker, and nobody else", async () => {
@@ -53,13 +55,16 @@ test("a failed load asks for a new document", async () => {
   assert.match(res.error, /no wasm/);
 });
 
-test("reports being idle two minutes after the last captcha", async () => {
+test("reports being idle ten minutes after the last captcha or open login page", async () => {
   const o = makeOffscreen({ load: async () => {}, read: async () => ({ text: "ABC123" }) });
-  await o.clock.advance(100_000);
+  await o.clock.advance(500_000);
   await o.ask(PIXELS);
-  await o.clock.advance(100_000);
+  await o.clock.advance(500_000);
+  o.keepWarm();
+  await o.clock.advance(500_000);
   assert.deepEqual(o.sent, []);
-  await o.clock.advance(20_000);
+  o.keepWarm({ id: "other" });
+  await o.clock.advance(100_000);
   await settle();
   assert.deepEqual(o.sent, ["CAPTCHX_OFFSCREEN_IDLE"]);
 });

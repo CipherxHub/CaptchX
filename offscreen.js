@@ -1,15 +1,15 @@
 // Offscreen document: hosts ONNX Runtime and answers the service worker.
 //
 // The listener is registered synchronously at load so it is ready before the
-// WASM runtime finishes initialising. The document is only created for the
-// first captcha, so loading starts right away.
+// WASM runtime finishes initialising. The document is only created once a login
+// page is open, so loading starts right away.
 
 const Core = globalThis.CaptchXCore;
 const Settings = globalThis.CaptchXSettings;
 
 // The loaded model is worth keeping between a few login attempts, but not for
 // the rest of the day. Closing costs one start-up the next time.
-const IDLE_CLOSE_MS = 2 * 60 * 1000;
+const IDLE_CLOSE_MS = 10 * 60 * 1000;
 
 const reader = globalThis.CaptchXModel.createReader(globalThis.ort, (path) =>
   chrome.runtime.getURL(path)
@@ -43,8 +43,10 @@ async function solve(packed) {
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || msg.target !== "offscreen" || msg.type !== "CAPTCHA_SOLVE_OFFSCREEN") return false;
+  if (!msg || msg.target !== "offscreen") return false;
   if (!Settings.isInternalSender(sender, chrome.runtime.id)) return false;
+  if (msg.type === "CAPTCHX_KEEP_WARM") restartIdleTimer();
+  if (msg.type !== "CAPTCHA_SOLVE_OFFSCREEN") return false;
 
   busy += 1;
   solve(msg.pixels)

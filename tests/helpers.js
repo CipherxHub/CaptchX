@@ -185,7 +185,7 @@ function makeImage(name) {
 async function makePage({ stored = {}, answers = ["ABC123"], captcha = "one", login = true } = {}) {
   const clock = new Clock();
   const storage = makeStorage(stored);
-  const page = { clock, storage, solves: [], errorStates: [], refreshes: 0, reloads: 0, canvases: 0 };
+  const page = { clock, storage, solves: [], errorStates: [], warmUps: 0, refreshes: 0, reloads: 0, canvases: 0 };
 
   const document = new El("document");
   const body = document.appendChild(new El("body"));
@@ -243,6 +243,10 @@ async function makePage({ stored = {}, answers = ["ABC123"], captcha = "one", lo
       if (!runtime.id) throw new Error("Extension context invalidated.");
       if (msg.type === "CAPTCHX_ERROR_STATE") {
         page.errorStates.push(msg.failed);
+        return Promise.resolve();
+      }
+      if (msg.type === "CAPTCHX_WARM_UP") {
+        page.warmUps += 1;
         return Promise.resolve();
       }
       page.solves.push(msg);
