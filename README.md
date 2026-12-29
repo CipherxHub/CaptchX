@@ -21,7 +21,7 @@ captcha image ─▶ 200×40 grayscale ─▶ small neural network ─▶ "6FW3K
 
 ## Install
 
-1. Download **[CaptchX-1.0.0.zip][zip]** from the [latest release][releases] and unzip it somewhere permanent.
+1. Download **[CaptchX-1.1.0.zip][zip]** from the [latest release][releases] and unzip it somewhere permanent.
 2. Open `chrome://extensions`, `edge://extensions` or `brave://extensions`.
 3. Turn on **Developer mode**.
 4. Click **Load unpacked** and choose the unzipped `CaptchX` **folder**, not the ZIP.
@@ -69,5 +69,5 @@ This is for **your own account**, because captchas are hard to read. Automating 
 
 ONNX Runtime Web 1.19.2 is included under the MIT licence: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-[zip]: https://github.com/CipherxHub/CaptchX/releases/latest/download/CaptchX-1.0.0.zip
+[zip]: https://github.com/CipherxHub/CaptchX/releases/latest/download/CaptchX-1.1.0.zip
 [releases]: https://github.com/CipherxHub/CaptchX/releases

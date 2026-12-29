@@ -218,10 +218,10 @@ The downloadable ZIP is built from the tagged source with `pack.ps1`, which
 stages only the files the extension needs into a `CaptchX/` folder and zips it:
 
 ```powershell
-.\pack.ps1 -Version 1.0.0
+.\pack.ps1 -Version 1.1.0
 ```
 
-That writes `release/CaptchX-1.0.0.zip`, the asset attached to the GitHub
+That writes `release/CaptchX-1.1.0.zip`, the asset attached to the GitHub
 release. `release/` is git-ignored, because the ZIP is a build artifact — the
 source of truth is always the tagged commit.
 
@@ -244,5 +244,5 @@ model/             captcha.onnx.gz (int8 CRNN, gzipped)
 vendor/ort/        ONNX Runtime Web 1.19.2 (wasm backend, wasm gzipped)
 ```
 
-[zip]: https://github.com/CipherxHub/CaptchX/releases/latest/download/CaptchX-1.0.0.zip
+[zip]: https://github.com/CipherxHub/CaptchX/releases/latest/download/CaptchX-1.1.0.zip
 [releases]: https://github.com/CipherxHub/CaptchX/releases

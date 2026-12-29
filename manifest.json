@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CaptchX",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Reads the login captcha with a local ONNX CRNN and fills the field. No server, no network.",
   "permissions": ["offscreen", "storage"],
   "host_permissions": [

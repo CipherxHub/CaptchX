@@ -10,7 +10,7 @@
     "Load unpacked".
 
 .EXAMPLE
-    .\pack.ps1 -Version 1.0.0
+    .\pack.ps1 -Version 1.1.0
 #>
 [CmdletBinding()]
 param(
