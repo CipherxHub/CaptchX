@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>CaptchX options</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main>
+      <h1>CaptchX options</h1>
+
+      <p>
+        <label><input type="checkbox" id="enabled" /> CaptchX is on</label>
+      </p>
+
+      <fieldset>
+        <legend>When a captcha has been read</legend>
+        <label><input type="radio" name="fillMode" value="fill" /> Fill it in</label>
+        <label>
+          <input type="radio" name="fillMode" value="suggest" aria-describedby="suggestHint" />
+          Only suggest it, and let me confirm
+        </label>
+        <p id="suggestHint" class="hint">
+          The status label appears with the reading and a Use button. Nothing is
+          typed, refreshed or reloaded until you press a button.
+        </p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Sites</legend>
+        <div id="sites"></div>
+      </fieldset>
+
+      <p>
+        <label><input type="checkbox" id="pillVisible" /> Always show the status label</label>
+      </p>
+
+      <p id="saved" role="status"></p>
+    </main>
+
+    <script src="lib/settings.js"></script>
+    <script src="options.js"></script>
+  </body>
+</html>
